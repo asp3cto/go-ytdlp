@@ -167,3 +167,40 @@ func TestExtractedInfoParse(t *testing.T) {
 		assert.Nil(t, got.Thumbnail)
 	})
 }
+
+// A just-ended live stream's info dict runs past 100 MB; Line and Stdout each held
+// another copy of it. A JSON stdout line is now kept once, in JSON, while stderr
+// lines keep Line because the stderr handler and error parsing read it.
+func TestTimestampWriterKeepsStdoutJSONOnce(t *testing.T) {
+	t.Parallel()
+
+	stdout := &timestampWriter{pipe: "stdout", checkJSON: true}
+	stderr := &timestampWriter{pipe: "stderr", checkJSON: true}
+
+	_, _ = stdout.Write([]byte("[youtube] abc: Downloading webpage\n{\"id\":\"abc\",\"_type\":\"video\"}\n"))
+	_, _ = stderr.Write([]byte("{\"error\":\"boom\"}\n"))
+
+	res := &Result{Stdout: stdout.String(), Stderr: stderr.String(), OutputLogs: stdout.mergeResults(stderr)}
+
+	require.Len(t, res.OutputLogs, 3)
+
+	var jsonLine *ResultLog
+	for _, l := range res.OutputLogs {
+		if l.Pipe == "stdout" && l.JSON != nil {
+			jsonLine = l
+		}
+	}
+
+	require.NotNil(t, jsonLine)
+	assert.Empty(t, jsonLine.Line)
+	assert.JSONEq(t, `{"id":"abc","_type":"video"}`, string(*jsonLine.JSON))
+	assert.Equal(t, `{"id":"abc","_type":"video"}`, jsonLine.asString(false, false))
+
+	assert.Equal(t, "[youtube] abc: Downloading webpage", res.Stdout)
+	assert.Equal(t, `{"error":"boom"}`, res.Stderr)
+
+	infos, err := res.GetExtractedInfo()
+	require.NoError(t, err)
+	require.Len(t, infos, 1)
+	assert.Equal(t, "abc", infos[0].ID)
+}

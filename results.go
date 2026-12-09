@@ -31,6 +31,7 @@ type Result struct {
 	ExitCode int `json:"exit_code"`
 
 	// Stdout is the stdout of the yt-dlp process, with trailing newlines removed.
+	// With JSON parsing enabled, JSON lines are left out: read them from OutputLogs.
 	Stdout string `json:"stdout"`
 
 	// Stderr is the stderr of the yt-dlp process, with trailing newlines removed.
@@ -102,17 +103,21 @@ func (r *Result) GetExtractedInfo() (info []*ExtractedInfo, err error) {
 }
 
 type ResultLog struct {
-	Timestamp time.Time        `json:"timestamp"`
-	Line      string           `json:"line"`
-	JSON      *json.RawMessage `json:"json,omitempty"` // May be nil if the log line wasn't valid JSON.
-	Pipe      string           `json:"pipe"`           // stdout or stderr.
+	Timestamp time.Time `json:"timestamp"`
+	// Line is empty for a JSON stdout line: the line is kept once, in JSON.
+	Line string           `json:"line"`
+	JSON *json.RawMessage `json:"json,omitempty"` // May be nil if the log line wasn't valid JSON.
+	Pipe string           `json:"pipe"`           // stdout or stderr.
 }
 
 func (r *ResultLog) asString(timestamps, maskJSON bool) string {
 	line := r.Line
 
-	if maskJSON && r.JSON != nil {
+	switch {
+	case maskJSON && r.JSON != nil:
 		line = "<json-data>"
+	case line == "" && r.JSON != nil:
+		line = string(*r.JSON)
 	}
 
 	if timestamps {
@@ -173,7 +178,6 @@ func (w *timestampWriter) flush() {
 
 	result := &ResultLog{
 		Timestamp: w.lastWriteStart,
-		Line:      string(line),
 		Pipe:      w.pipe,
 	}
 
@@ -186,12 +190,24 @@ func (w *timestampWriter) flush() {
 		goto reset
 	}
 
-	if w.checkJSON && len(line) > 0 { // Try to parse the line as JSON.
+	switch {
+	case w.checkJSON && w.pipe == "stdout" && len(line) > 0 && json.Valid(line):
+		// An info dict can run past 100 MB (a just-ended live stream lists every
+		// fragment), and Line plus Result.Stdout each held another full copy of it.
+		// Stdout JSON is read through JSON only, so it is kept once. Stderr keeps
+		// Line: the stderr handler and error parsing read it.
+		raw := json.RawMessage(bytes.Clone(line))
+		result.JSON = &raw
+	case w.checkJSON && len(line) > 0: // Try to parse the line as JSON.
+		result.Line = string(line)
+
 		var raw json.RawMessage
 
 		if err := json.Unmarshal(line, &raw); err == nil {
 			result.JSON = &raw
 		}
+	default:
+		result.Line = string(line)
 	}
 
 	w.results = append(w.results, result)
@@ -246,17 +262,17 @@ func (w *timestampWriter) mergeResults(otherWriters ...*timestampWriter) []*Resu
 func (w *timestampWriter) String() string {
 	w.flush()
 
-	var buf bytes.Buffer
+	lines := make([]string, 0, len(w.results))
 
-	for i, r := range w.results {
-		buf.WriteString(r.Line)
-
-		if i < len(w.results)-1 {
-			buf.WriteByte('\n')
+	for _, r := range w.results {
+		if r.Line == "" && r.JSON != nil {
+			continue // A JSON stdout line, kept only in JSON.
 		}
+
+		lines = append(lines, r.Line)
 	}
 
-	return buf.String()
+	return strings.Join(lines, "\n")
 }
 
 // Extractor data fields:
