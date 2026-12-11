@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -203,4 +204,21 @@ func TestTimestampWriterKeepsStdoutJSONOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, infos, 1)
 	assert.Equal(t, "abc", infos[0].ID)
+}
+
+// A line written later must not inherit the timestamp of the previous line's write.
+func TestTimestampWriterStampsEachLineOnArrival(t *testing.T) {
+	w := &timestampWriter{pipe: "stdout"}
+
+	_, _ = w.Write([]byte("first\n"))
+	time.Sleep(50 * time.Millisecond)
+	_, _ = w.Write([]byte("second\n"))
+
+	if len(w.results) != 2 {
+		t.Fatalf("got %d lines, want 2", len(w.results))
+	}
+
+	if gap := w.results[1].Timestamp.Sub(w.results[0].Timestamp); gap < 40*time.Millisecond {
+		t.Fatalf("second line stamped %v after the first, want ~50ms", gap)
+	}
 }

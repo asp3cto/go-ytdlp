@@ -144,6 +144,12 @@ type timestampWriter struct {
 }
 
 func (w *timestampWriter) Write(p []byte) (n int, err error) {
+	// An empty write carries no line. Stamping it would date the next line to the
+	// previous line's arrival (the recursive calls below pass an empty remainder).
+	if len(p) == 0 {
+		return 0, nil
+	}
+
 	if w.lastWriteStart.IsZero() {
 		w.lastWriteStart = time.Now()
 	}
